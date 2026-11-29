@@ -9,6 +9,7 @@ import atexit
 import random
 import sqlite3
 import math
+import asyncio
 import threading
 import urllib.request
 import urllib.error
@@ -590,9 +591,18 @@ def update_user_balance(user_id, cash_change, xp_change=0):
     }
 
 # Bot Setup
+import re as _re
+
+def _get_prefix(_bot, message):
+    content = message.content
+    m = _re.match(r"^(?:owo|o)\s+", content, _re.IGNORECASE)
+    if m:
+        return content[:m.end()]
+    return ["!"]
+
 intents = discord.Intents.default()
 intents.message_content = True
-bot = commands.Bot(command_prefix=["owo ", "OwO ", "OWO ", "!"], intents=intents, help_command=None)
+bot = commands.Bot(command_prefix=_get_prefix, case_insensitive=True, intents=intents, help_command=None)
 
 # ----------------- UI / Interactive Views -----------------
 
@@ -728,16 +738,30 @@ class MinesView(discord.ui.View):
 
 # ----------------- EVENTS -----------------
 
+_commands_synced = False
+
 @bot.event
 async def on_ready():
+    global _commands_synced
     init_db()
     print(f"Logged in as {bot.user.name} ({bot.user.id})")
     print(f"Connected to {len(bot.guilds)} server(s): {[g.name for g in bot.guilds]}")
-    try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} slash commands.")
-    except Exception as e:
-        print(f"Failed to sync slash commands: {e}")
+    if not _commands_synced:
+        try:
+            # Small delay before syncing to avoid hitting rate limits right after login
+            await asyncio.sleep(3)
+            synced = await bot.tree.sync()
+            _commands_synced = True
+            print(f"Synced {len(synced)} slash commands.")
+        except discord.HTTPException as e:
+            print(f"Failed to sync slash commands (HTTP {e.status}): {e} — will try next restart")
+        except Exception as e:
+            print(f"Failed to sync slash commands: {e}")
+    if PIL_AVAILABLE and _CACHED_WHEEL_ASSETS is None:
+        try:
+            await bot.loop.run_in_executor(None, _get_cached_wheel_assets)
+        except Exception as e:
+            print(f"Wheel asset pre-warm skipped: {e}")
     print("OwO Discord Bot is Online and Ready!")
 
 @bot.event
@@ -748,7 +772,7 @@ async def on_message(message):
     
     # Debug print incoming message prefix check
     content = message.content.strip()
-    if any(content.lower().startswith(p.lower()) for p in ["owo ", "!", "owo"]):
+    if _re.match(r"^(?:owo|o)\s+", content, _re.IGNORECASE) or content.startswith("!"):
         print(f"Received potential command from {message.author}: {content}")
         
     await bot.process_commands(message)
@@ -807,6 +831,7 @@ async def owo_help(ctx):
     embed.add_field(
         name="⚔️ Multiplayer 1v1, Duo, Trio & Squad Games",
         value=(
+            "`owo solo [bet] [level]` - 1-Player Solo Dragon Raid (Akele Dragon se lado!)\n"
             "`owo rps @opponent <bet>` - 1v1 Rock Paper Scissors Duel (Private Choice + Bet + ELO)\n"
             "`owo battle @partner <bet>` - 2-Player Co-op Dungeon Boss Raid (Live Turns)\n"
             "`owo trio @p1 @p2 <bet>` - 3-Player Co-op Elder Dragon Raid (520 HP)\n"
@@ -1345,25 +1370,36 @@ def spin_wheel():
         population.extend([seg] * seg[2])
     return random.choice(population)
 
-# Ordered 12 slices around the circular prize wheel (clockwise from top 12 o'clock)
+# Ordered 20 slices — Wheel-of-Fortune style (clockwise from 12 o'clock)
 WHEEL_VISUAL_SLICES = [
     # (match_key, display_text, bg_color, fg_color)
-    ("BANKRUPT", "BANKRUPT", "#2B2D31", "#FFFFFF"),
+    ("BANKRUPT", "BANKRUPT", "#1A1A2E", "#FFFFFF"),
     ("2x",       "2x",       "#10B981", "#FFFFFF"),
-    ("50 OwO",   "50 OwO",   "#D97706", "#FFFFFF"),
-    ("5x",       "5x",       "#2563EB", "#FFFFFF"),
-    ("3x",       "3x",       "#0D9488", "#FFFFFF"),
-    ("500x",     "500x",     "#DB2777", "#FFFFFF"),
-    ("10x",      "10x",      "#7C3AED", "#FFFFFF"),
+    ("50 OwO",   "50",       "#F97316", "#FFFFFF"),
+    ("5x",       "5x",       "#3B82F6", "#FFFFFF"),
+    ("3x",       "3x",       "#EF4444", "#FFFFFF"),
+    ("500x",     "500x",     "#EC4899", "#FFFFFF"),
+    ("10x",      "10x",      "#EAB308", "#1F2937"),
+    ("2x",       "2x",       "#14B8A6", "#FFFFFF"),
+    ("50 OwO",   "50",       "#F5F5F5", "#1F2937"),
+    ("JACKPOT",  "JACKPOT!", "#1A1A2E", "#FACC15"),
+    ("20x",      "20x",      "#8B5CF6", "#FFFFFF"),
+    ("3x",       "3x",       "#F97316", "#FFFFFF"),
+    ("100x",     "100x",     "#3B82F6", "#FFFFFF"),
+    ("5x",       "5x",       "#EF4444", "#FFFFFF"),
+    ("50x",      "50x",      "#10B981", "#FFFFFF"),
     ("BANKRUPT", "BANKRUPT", "#991B1B", "#FFFFFF"),
-    ("20x",      "20x",      "#4F46E5", "#FFFFFF"),
-    ("50x",      "50x",      "#EA580C", "#FFFFFF"),
-    ("100x",     "100x",     "#0891B2", "#FFFFFF"),
-    ("JACKPOT",  "JACKPOT!", "#FACC15", "#111827"),
+    ("10x",      "10x",      "#F5F5F5", "#1F2937"),
+    ("20x",      "20x",      "#EC4899", "#FFFFFF"),
+    ("50x",      "50x",      "#EAB308", "#1F2937"),
+    ("100x",     "100x",     "#14B8A6", "#FFFFFF"),
 ]
 
-_CACHED_WHEEL_BASE = None
+_CACHED_WHEEL_ASSETS = None
 _WHEEL_LOCK = threading.Lock()
+_WHEEL_BG_RGB = (123, 47, 190)   # WoF vibrant purple background
+_SPIN_FRAME_MS = 20
+_SPIN_MOVING_FRAMES = 250  # 250 * 20ms = 5.00s active spin at 50 FPS
 
 def _get_pil_font(size):
     try:
@@ -1371,28 +1407,84 @@ def _get_pil_font(size):
     except TypeError:
         return ImageFont.load_default()
 
-def _get_cached_wheel_base(disp_size=340):
-    global _CACHED_WHEEL_BASE
-    if _CACHED_WHEEL_BASE is not None:
-        return _CACHED_WHEEL_BASE
+def _draw_pointer_overlay(img, cx, wy, angle_cw, stopped=False):
+    """Draw a golden diamond pointer at 12 o'clock (WoF style)."""
+    draw = ImageDraw.Draw(img)
+    # Golden diamond pointer
+    tip_y = wy + 18          # bottom tip touches wheel
+    top_y = wy - 32          # top peak of diamond
+    mid_y = (tip_y + top_y) // 2  # widest point
+    half_w = 14
+    tip_dx = 0.0
+    if not stopped:
+        slice_deg = 360.0 / len(WHEEL_VISUAL_SLICES)
+        phase = (angle_cw + slice_deg / 2.0) % slice_deg
+        if phase > slice_deg - 4.0:
+            tip_dx = ((phase - (slice_deg - 4.0)) / 4.0) * 5.0
+        elif phase < 5.0:
+            tip_dx = (1.0 - phase / 5.0) * 5.0
+        elif phase < 11.0:
+            rebound = (phase - 5.0) / 6.0
+            tip_dx = -math.sin(rebound * math.pi) * 1.5 * (1.0 - rebound)
+
+    diamond = [
+        (cx + tip_dx,            top_y),     # top peak
+        (cx + half_w + tip_dx,   mid_y),     # right
+        (cx + tip_dx,            tip_y),     # bottom tip
+        (cx - half_w + tip_dx,   mid_y),     # left
+    ]
+    # Dark outline → gold fill
+    draw.polygon(diamond, fill="#F59E0B", outline="#78350F")
+    # Inner lighter diamond highlight
+    inner_hw = 8
+    inner_top = top_y + 6
+    inner_tip = tip_y - 5
+    inner_mid = (inner_top + inner_tip) // 2
+    inner = [
+        (cx + tip_dx,                inner_top),
+        (cx + inner_hw + tip_dx,     inner_mid),
+        (cx + tip_dx,                inner_tip),
+        (cx - inner_hw + tip_dx,     inner_mid),
+    ]
+    draw.polygon(inner, fill="#FDE68A", outline="#D97706")
+    # Small red gem at top of diamond
+    gem_r = 4
+    draw.ellipse((cx + tip_dx - gem_r, top_y + 3, cx + tip_dx + gem_r, top_y + 3 + gem_r * 2), fill="#DC2626", outline="#FBBF24", width=1)
+
+def _get_cached_wheel_assets(disp_size=300):
+    global _CACHED_WHEEL_ASSETS
+    if _CACHED_WHEEL_ASSETS is not None:
+        return _CACHED_WHEEL_ASSETS
 
     with _WHEEL_LOCK:
-        if _CACHED_WHEEL_BASE is not None:
-            return _CACHED_WHEEL_BASE
+        if _CACHED_WHEEL_ASSETS is not None:
+            return _CACHED_WHEEL_ASSETS
 
         hi = disp_size * 2
         img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         cx = cy = hi // 2
-        outer_r = hi // 2 - 14
+        outer_r = hi // 2 - 18
         n = len(WHEEL_VISUAL_SLICES)
         slice_deg = 360.0 / n
 
-        # Metallic gold outer rim + dark inner border
-        draw.ellipse((cx - outer_r - 12, cy - outer_r - 12, cx + outer_r + 12, cy + outer_r + 12), fill="#F59E0B", outline="#78350F", width=4)
-        draw.ellipse((cx - outer_r - 3, cy - outer_r - 3, cx + outer_r + 3, cy + outer_r + 3), fill="#111827")
+        # ── Thick golden rim (WoF style) ──
+        rim_w = 16
+        # Outer dark border
+        draw.ellipse((cx - outer_r - rim_w - 4, cy - outer_r - rim_w - 4,
+                       cx + outer_r + rim_w + 4, cy + outer_r + rim_w + 4),
+                      fill="#78350F", outline="#4A2508", width=3)
+        # Main gold rim band
+        draw.ellipse((cx - outer_r - rim_w, cy - outer_r - rim_w,
+                       cx + outer_r + rim_w, cy + outer_r + rim_w),
+                      fill="#F59E0B", outline="#D97706", width=2)
+        # Inner dark border of rim
+        draw.ellipse((cx - outer_r - 2, cy - outer_r - 2,
+                       cx + outer_r + 2, cy + outer_r + 2),
+                      fill="#78350F")
 
-        font = _get_pil_font(26)
+        # ── Draw colored segments ──
+        font = _get_pil_font(22)
         for i, (_, text, bg_color, fg_color) in enumerate(WHEEL_VISUAL_SLICES):
             center_deg = 270.0 + i * slice_deg
             draw.pieslice(
@@ -1401,97 +1493,162 @@ def _get_cached_wheel_base(disp_size=340):
                 end=center_deg + slice_deg / 2.0,
                 fill=bg_color,
                 outline="#FFFFFF",
-                width=4
+                width=3
             )
 
+        # ── Draw text labels (each rotated into its slice) ──
         for i, (_, text, bg_color, fg_color) in enumerate(WHEEL_VISUAL_SLICES):
             label_img = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
             ldraw = ImageDraw.Draw(label_img)
             bbox = ldraw.textbbox((0, 0), text, font=font)
             tw = bbox[2] - bbox[0]
             th = bbox[3] - bbox[1]
-            tx = cx + outer_r * 0.62 - tw / 2.0
+            tx = cx + outer_r * 0.60 - tw / 2.0
             ty = cy - th / 2.0 - bbox[1]
+            # Shadow for white text
             if fg_color == "#FFFFFF":
-                ldraw.text((tx + 2, ty + 2), text, font=font, fill=(0, 0, 0, 170))
+                ldraw.text((tx + 2, ty + 2), text, font=font, fill=(0, 0, 0, 180))
+            elif fg_color == "#FACC15":
+                ldraw.text((tx + 2, ty + 2), text, font=font, fill=(0, 0, 0, 200))
             ldraw.text((tx, ty), text, font=font, fill=fg_color)
             rotated_label = label_img.rotate(90.0 - i * slice_deg, resample=Image.BICUBIC)
             img = Image.alpha_composite(img, rotated_label)
 
+        # ── Golden studs on rim at each segment boundary ──
         draw = ImageDraw.Draw(img)
-        peg_r = 7
-        peg_ring = outer_r + 5
+        stud_r = 6
+        stud_ring = outer_r + rim_w // 2 + 1
         for i in range(n):
             ang_rad = math.radians(270.0 + i * slice_deg - slice_deg / 2.0)
-            px = cx + peg_ring * math.cos(ang_rad)
-            py = cy + peg_ring * math.sin(ang_rad)
-            draw.ellipse((px - peg_r, py - peg_r, px + peg_r, py + peg_r), fill="#FEF08A", outline="#92400E", width=2)
+            px = cx + stud_ring * math.cos(ang_rad)
+            py = cy + stud_ring * math.sin(ang_rad)
+            draw.ellipse((px - stud_r, py - stud_r, px + stud_r, py + stud_r),
+                          fill="#FDE68A", outline="#92400E", width=2)
 
-        _CACHED_WHEEL_BASE = img.resize((disp_size, disp_size), Image.LANCZOS)
-        return _CACHED_WHEEL_BASE
+        # Pre-composite circular wheel onto RGB background for fast flicker-free rotation
+        base_hi_rgb = Image.new("RGB", (hi, hi), _WHEEL_BG_RGB)
+        base_hi_rgb.paste(img, (0, 0), img)
+        base_disp_rgb = base_hi_rgb.resize((disp_size, disp_size), Image.LANCZOS)
 
-def _compose_wheel_frame(base_disp, angle_cw, stopped=False):
-    w, h = 380, 396
-    bg = Image.new("RGBA", (w, h), (30, 31, 34, 255))
-    rotated = base_disp.rotate(-angle_cw, resample=Image.BICUBIC)
-    wx = (w - 340) // 2
-    wy = 42
-    bg.paste(rotated, (wx, wy), rotated)
+        # ── Pre-render golden center hub overlay ──
+        hub_size = 84
+        hub_img = Image.new("RGBA", (hub_size, hub_size), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(hub_img)
+        hcx = hcy = hub_size // 2
+        hub_r = 36
+        # Dark outline ring
+        hd.ellipse((hcx - hub_r - 4, hcy - hub_r - 4, hcx + hub_r + 4, hcy + hub_r + 4),
+                    fill="#78350F", outline="#4A2508", width=2)
+        # Gold ring
+        hd.ellipse((hcx - hub_r, hcy - hub_r, hcx + hub_r, hcy + hub_r),
+                    fill="#F59E0B", outline="#D97706", width=2)
+        # Inner circle
+        inner_r = hub_r - 6
+        hd.ellipse((hcx - inner_r, hcy - inner_r, hcx + inner_r, hcy + inner_r),
+                    fill="#FBBF24", outline="#D97706", width=1)
+        # "OwO" text
+        hub_font = _get_pil_font(20)
+        hb = hd.textbbox((0, 0), "OwO", font=hub_font)
+        htw = hb[2] - hb[0]
+        hth = hb[3] - hb[1]
+        # Shadow + text
+        hd.text((hcx - htw / 2 + 1, hcy - hth / 2 - hb[1] + 1), "OwO", font=hub_font, fill="#78350F")
+        hd.text((hcx - htw / 2, hcy - hth / 2 - hb[1]), "OwO", font=hub_font, fill="#1F2937")
 
-    draw = ImageDraw.Draw(bg)
-    cx = w // 2
-    cy = wy + 170
+        w, h = disp_size + 40, disp_size + 60
+        wx, wy = (w - disp_size) // 2, 42
+        bg_tpl = Image.new("RGB", (w, h), _WHEEL_BG_RGB)
 
-    # Center stationary hub
-    hub_r = 32
-    draw.ellipse((cx - hub_r - 4, cy - hub_r - 4, cx + hub_r + 4, cy + hub_r + 4), fill="#F59E0B", outline="#111827", width=3)
-    draw.ellipse((cx - hub_r, cy - hub_r, cx + hub_r, cy + hub_r), fill="#1E1F22")
-    hub_font = _get_pil_font(17)
-    hb = draw.textbbox((0, 0), "OwO", font=hub_font)
-    draw.text((cx - (hb[2] - hb[0]) / 2, cy - (hb[3] - hb[1]) / 2 - hb[1]), "OwO", font=hub_font, fill="#FACC15")
+        # Build one shared global palette so GIF frames never flicker
+        sample = Image.new("RGB", (w, h * 2), _WHEEL_BG_RGB)
+        for idx, ang in enumerate((0.0, 9.0)):
+            frame = bg_tpl.copy()
+            rot = base_disp_rgb.rotate(-ang, resample=Image.BICUBIC, fillcolor=_WHEEL_BG_RGB)
+            frame.paste(rot, (wx, wy))
+            frame.paste(hub_img, (w // 2 - hub_size // 2, wy + disp_size // 2 - hub_size // 2), hub_img)
+            _draw_pointer_overlay(frame, w // 2, wy, ang, stopped=(idx == 0))
+            sample.paste(frame, (0, idx * h))
+        palette = sample.quantize(colors=96, method=Image.Quantize.FASTOCTREE)
 
-    # Top stationary pointer arrow at 12 o'clock (wobbles slightly while pegs pass during spin)
-    tip_y = wy + 16
-    top_y = wy - 28
-    wobble = 0 if stopped else math.sin(math.radians(angle_cw * 6)) * 4
-    arrow_pts = [(cx - 17 + wobble, top_y), (cx + 17 + wobble, top_y), (cx, tip_y)]
-    draw.polygon(arrow_pts, fill="#EF4444", outline="#FFFFFF")
-    draw.ellipse((cx - 9, top_y - 5, cx + 9, top_y + 9), fill="#F59E0B", outline="#FFFFFF", width=2)
+        _CACHED_WHEEL_ASSETS = {
+            "disp_size": disp_size,
+            "w": w,
+            "h": h,
+            "wx": wx,
+            "wy": wy,
+            "hub_pos": (w // 2 - hub_size // 2, wy + disp_size // 2 - hub_size // 2),
+            "base_hi_rgb": base_hi_rgb,
+            "base_disp_rgb": base_disp_rgb,
+            "hub_img": hub_img,
+            "bg_tpl": bg_tpl,
+            "palette": palette,
+        }
+        return _CACHED_WHEEL_ASSETS
 
-    return bg.convert("RGB")
+def _compose_wheel_frame(assets, angle_cw, stopped=False, hi_res=False):
+    bg = assets["bg_tpl"].copy()
+    if hi_res:
+        disp = assets["disp_size"]
+        rot = assets["base_hi_rgb"].rotate(-angle_cw, resample=Image.BICUBIC, fillcolor=_WHEEL_BG_RGB).resize((disp, disp), Image.LANCZOS)
+    else:
+        rot = assets["base_disp_rgb"].rotate(-angle_cw, resample=Image.BILINEAR, fillcolor=_WHEEL_BG_RGB)
+    bg.paste(rot, (assets["wx"], assets["wy"]))
+    bg.paste(assets["hub_img"], assets["hub_pos"], assets["hub_img"])
+    _draw_pointer_overlay(bg, assets["w"] // 2, assets["wy"], angle_cw, stopped=stopped)
+    return bg
 
 def generate_wheel_preview_png():
     """Returns bytes of a static circular wheel PNG for initial prompt."""
     if not PIL_AVAILABLE:
         return None
-    base = _get_cached_wheel_base()
-    img = _compose_wheel_frame(base, 0.0, stopped=True)
+    assets = _get_cached_wheel_assets()
+    img = _compose_wheel_frame(assets, 0.0, stopped=True, hi_res=True)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
 
+def _build_spin_angles(total_spin_deg, num_moving_frames):
+    """Smooth ramp-up, fast glide, and long physical friction deceleration."""
+    weights = [0.0]
+    for f in range(1, num_moving_frames):
+        t = f / num_moving_frames
+        if t < 0.08:
+            v = 0.5 - 0.5 * math.cos(math.pi * (t / 0.08))
+        elif t < 0.20:
+            v = 1.0
+        else:
+            u = (t - 0.20) / 0.80
+            v = (1.0 - u) ** 1.18
+        weights.append(v)
+
+    total_w = sum(weights)
+    acc = 0.0
+    angles = []
+    for w in weights:
+        acc += w
+        angles.append(total_spin_deg * (acc / total_w))
+    return angles
+
 def generate_spin_wheel_assets(win_idx):
     """Generates animated spinning circular wheel GIF + stopped result PNG bytes."""
-    base = _get_cached_wheel_base()
+    assets = _get_cached_wheel_assets()
+    palette = assets["palette"]
     slice_deg = 360.0 / len(WHEEL_VISUAL_SLICES)
     # Small random jitter inside winning slice so it feels authentic
-    target_offset = (360.0 - win_idx * slice_deg + random.uniform(-6.0, 6.0)) % 360.0
-    total_spin_deg = 360.0 * 3 + target_offset
+    target_offset = (360.0 - win_idx * slice_deg + random.uniform(-5.0, 5.0)) % 360.0
+    total_spin_deg = 360.0 * 5 + target_offset
 
-    num_frames = 28
+    angles = _build_spin_angles(total_spin_deg, _SPIN_MOVING_FRAMES)
     frames = []
     durations = []
-    final_rgb = None
-    for f in range(num_frames):
-        progress = f / (num_frames - 1)
-        eased = 1.0 - (1.0 - progress) ** 3  # smooth physics deceleration
-        angle = total_spin_deg * eased
-        is_final = (f == num_frames - 1)
-        img = _compose_wheel_frame(base, angle, stopped=is_final)
-        if is_final:
-            final_rgb = img
-        frames.append(img.quantize(colors=96, method=Image.Quantize.FASTOCTREE))
-        durations.append(3000 if is_final else 80)
+    for angle in angles:
+        img = _compose_wheel_frame(assets, angle, stopped=False, hi_res=False)
+        frames.append(img.quantize(palette=palette, dither=Image.Dither.NONE))
+        durations.append(_SPIN_FRAME_MS)
+
+    final_rgb = _compose_wheel_frame(assets, total_spin_deg, stopped=True, hi_res=True)
+    frames.append(final_rgb.quantize(palette=palette, dither=Image.Dither.NONE))
+    durations.append(5000)
 
     gif_buf = io.BytesIO()
     frames[0].save(
@@ -1511,7 +1668,9 @@ def generate_spin_wheel_assets(win_idx):
 def build_circular_ascii_wheel(center_idx):
     """Circular ring fallback if PIL is unavailable."""
     n = len(WHEEL_VISUAL_SLICES)
-    s = [WHEEL_VISUAL_SLICES[(center_idx + i) % n][1][:6] for i in range(n)]
+    # Show 12 evenly-spaced slices from the 20 around the pointer
+    step = max(1, n // 12)
+    s = [WHEEL_VISUAL_SLICES[(center_idx + i * step) % n][1][:6] for i in range(12)]
     return (
         "```\n"
         f"             ▼ [{s[0]:^6}] ▼            \n"
@@ -1534,10 +1693,29 @@ class SpinButton(discord.ui.Button):
         view: SpinView = self.view
         if interaction.user.id != view.user_id:
             return await interaction.response.send_message("❌ Yeh aapki game nahi hai!", ephemeral=True)
+        if self.disabled:
+            return await interaction.response.send_message("⏳ Spin pehle se chal raha hai!", ephemeral=True)
+
+        # Re-verify balance in case user spent cash before clicking SPIN
+        user_data = get_user(view.user_id)
+        if user_data["cash"] < self.bet:
+            self.disabled = True
+            try:
+                await interaction.response.edit_message(view=view)
+            except Exception:
+                pass
+            return await interaction.followup.send(
+                f"❌ Aapke paas ab itna OwO Cash nahi hai! Balance: **{user_data['cash']:,} OwO**",
+                ephemeral=True,
+            )
 
         # Disable button immediately (<3s interaction ack)
         self.disabled = True
-        await interaction.response.edit_message(content="🎡 **Charkha taiyaar ho raha hai...**", view=view)
+        view.stop()
+        try:
+            await interaction.response.edit_message(content="🎡 **Charkha taiyaar ho raha hai...**", view=view)
+        except discord.HTTPException:
+            return
 
         # Pre-decide weighted outcome
         segment = spin_wheel()
@@ -1575,13 +1753,18 @@ class SpinButton(discord.ui.Button):
                 )
             except Exception:
                 pass
-            await asyncio.sleep(2.7)
+            await asyncio.sleep((_SPIN_MOVING_FRAMES * _SPIN_FRAME_MS) / 1000.0 + 0.8)
         else:
             # Circular ASCII animation fallback (safe pacing to avoid 429 rate limits)
-            for offset in [4, 2, 0]:
+            for offset in [8, 6, 4, 2, 1, 0]:
                 idx = (win_idx - offset) % len(WHEEL_VISUAL_SLICES)
                 wheel_art = build_circular_ascii_wheel(idx)
-                stage_title = "🎡 Wheel Spinning Fast! 💨" if offset > 0 else "🛑 Wheel Ruk Gayi!"
+                if offset >= 4:
+                    stage_title = "🎡 Wheel Spinning Fast! 💨"
+                elif offset > 0:
+                    stage_title = "🎡 Wheel Dheere Ho Rahi Hai... ⏳"
+                else:
+                    stage_title = "🛑 Wheel Ruk Gayi!"
                 anim_embed = discord.Embed(
                     title=stage_title,
                     description=f"{wheel_art}\n**Bet:** {self.bet:,} OwO",
@@ -1591,7 +1774,7 @@ class SpinButton(discord.ui.Button):
                     await interaction.edit_original_response(content=None, embed=anim_embed, view=None)
                 except Exception:
                     pass
-                await asyncio.sleep(1.1)
+                await asyncio.sleep(0.9)
 
         # ─────────────────────────────────────────
         # Final Result Embed + Balance Update
@@ -1667,23 +1850,45 @@ class SpinButton(discord.ui.Button):
             )
             embed.set_footer(text=f"🎉 {multiplier}x win! Maza aa gaya! | owo spin se dobara khao")
 
-        if PIL_AVAILABLE and png_bytes is not None:
-            embed.set_image(url="attachment://result.png")
-            await interaction.edit_original_response(
-                content=None,
-                embed=embed,
-                attachments=[discord.File(io.BytesIO(png_bytes), filename="result.png")],
-                view=None
-            )
-        else:
-            await interaction.edit_original_response(content=None, embed=embed, view=None)
+        try:
+            if PIL_AVAILABLE and png_bytes is not None:
+                embed.set_image(url="attachment://result.png")
+                await interaction.edit_original_response(
+                    content=None,
+                    embed=embed,
+                    attachments=[discord.File(io.BytesIO(png_bytes), filename="result.png")],
+                    view=None
+                )
+            else:
+                await interaction.edit_original_response(content=None, embed=embed, view=None)
+        except discord.HTTPException:
+            try:
+                if PIL_AVAILABLE and png_bytes is not None:
+                    await interaction.followup.send(
+                        embed=embed,
+                        file=discord.File(io.BytesIO(png_bytes), filename="result.png")
+                    )
+                else:
+                    await interaction.followup.send(embed=embed)
+            except Exception as e:
+                print(f"Spin result delivery error: {e}")
 
 class SpinView(discord.ui.View):
     def __init__(self, user_id, bet):
         super().__init__(timeout=60)
         self.user_id = user_id
         self.bet = bet
+        self.message = None
         self.add_item(SpinButton(bet))
+
+    async def on_timeout(self):
+        for child in self.children:
+            child.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except Exception:
+                pass
 
 @bot.command(name="spin", aliases=["spinwin", "sw", "wheel"])
 async def owo_spin(ctx, bet: str = "1000"):
@@ -1717,9 +1922,10 @@ async def owo_spin(ctx, bet: str = "1000"):
         preview_bytes = await bot.loop.run_in_executor(None, generate_wheel_preview_png)
         if preview_bytes:
             embed.set_image(url="attachment://wheel_preview.png")
-            return await ctx.send(embed=embed, file=discord.File(io.BytesIO(preview_bytes), filename="wheel_preview.png"), view=view)
+            view.message = await ctx.send(embed=embed, file=discord.File(io.BytesIO(preview_bytes), filename="wheel_preview.png"), view=view)
+            return
 
-    await ctx.send(embed=embed, view=view)
+    view.message = await ctx.send(embed=embed, view=view)
 
 # ----------------- CHECK / INFO COMMANDS -----------------
 
@@ -2170,6 +2376,14 @@ STORE_ITEMS = {
         "icon": "⚡",
         "price": 300000,
         "description": "Equip the energetic '⚡ High Roller' title."
+    },
+    "badmosh_bandi": {
+        "id": "badmosh_bandi",
+        "name": "BADMOSH BANDI",
+        "type": "title",
+        "icon": "💅",
+        "price": 200000,
+        "description": "Equip the iconic '💅 BADMOSH BANDI' title."
     },
     # Weapons for Dragon Raids
     "sword_dragon": {
@@ -2870,7 +3084,9 @@ class DungeonRaidView(discord.ui.View):
         num_p = len(players)
 
         # Scale boss HP based on dragon level and party size
-        if num_p == 2:
+        if num_p == 1:
+            self.max_boss_hp = self.dragon_info.get("solo_hp", max(100, int(self.dragon_info["duo_hp"] * 0.55)))
+        elif num_p == 2:
             self.max_boss_hp = self.dragon_info["duo_hp"]
         else:
             self.max_boss_hp = self.dragon_info["trio_hp"]
@@ -3189,6 +3405,39 @@ class DungeonRaidView(discord.ui.View):
         await self.msg.edit(embed=normal_embed, view=self)
         self.in_action = False
 
+# Solo command with Dragon Level selector
+@bot.command(name="solo", aliases=["solobattle", "soloraid", "dragon"])
+async def owo_solo_battle(ctx, bet: str = "15000", level: int = 2):
+    """1-Player Solo Dungeon Raid vs Dragon Boss with difficulty level!
+    Usage: owo solo [bet] [level: 1-7]"""
+    bet_amount = parse_bet_amount(ctx.author.id, bet)
+    if bet_amount is None or bet_amount <= 0:
+        return await ctx.send(
+            "❓ **Usage:** `owo solo [bet] [dragon_level 1-7]`\n"
+            "Example: `owo solo 20000 3`\n"
+            "💡 Dragon levels dekhne ke liye: `owo dragonlevels`"
+        )
+
+    if level not in DRAGON_LEVELS:
+        return await ctx.send("❌ Dragon Level 1 se 7 ke beech chunein! Details: `owo dragonlevels`")
+
+    dragon_info = DRAGON_LEVELS[level]
+    p1_data = get_user(ctx.author.id)
+
+    if p1_data["level"] < dragon_info["min_level"]:
+        return await ctx.send(f"❌ Is Dragon ko face karne ke liye aapka Player Level kam se kam **Level {dragon_info['min_level']}** hona chahiye!")
+
+    if p1_data["cash"] < bet_amount:
+        return await ctx.send(f"❌ Aapke paas paryapt OwO Cash nahi hai! Balance: **{p1_data['cash']:,} OwO**")
+
+    view = DungeonRaidView(ctx, [ctx.author], bet_amount, mode_title="SOLO", dragon_level=level)
+    msg = await ctx.send(
+        f"⚔️ **SOLO RAID INITIATED:** {ctx.author.mention} vs **{dragon_info['name']} (Lvl {level})**!",
+        embed=view.get_embed(),
+        view=view
+    )
+    view.msg = msg
+
 # Duo command alias/wrapper with Dragon Level selector
 @bot.command(name="battle", aliases=["duo", "duobattle", "raid"])
 async def owo_duo_battle(ctx, partner: discord.Member = None, bet: str = "15000", level: int = 2):
@@ -3280,14 +3529,15 @@ async def owo_dragon_levels(ctx):
     """Dragon Raid ke saare levels, HP aur rewards dekhein!"""
     embed = discord.Embed(
         title="🐉 Dragon Raid Difficulty & HP Tiers 🐉",
-        description="Raid start karte waqt level specify karein: `owo battle @partner <bet> [level]`\n───────────────────────────────",
+        description="Solo: `owo solo <bet> [level]` | Duo: `owo battle @partner <bet> [level]`\n───────────────────────────────",
         color=discord.Color.dark_red()
     )
     for lvl, d in DRAGON_LEVELS.items():
+        solo_hp = d.get("solo_hp", max(100, int(d["duo_hp"] * 0.55)))
         embed.add_field(
             name=f"{d['emoji']} Level {lvl}: {d['name']}",
             value=(
-                f"🛡️ **Duo HP:** `{d['duo_hp']} HP` | **Trio HP:** `{d['trio_hp']} HP`\n"
+                f"🛡️ **Solo HP:** `{solo_hp} HP` | **Duo HP:** `{d['duo_hp']} HP` | **Trio HP:** `{d['trio_hp']} HP`\n"
                 f"🔥 **Attack Range:** `{d['base_min_dmg']} - {d['base_max_dmg']} DMG`\n"
                 f"💰 **Reward:** `{d['payout_mult']}x Cash` | ✨ `+{d['xp']} XP`\n"
                 f"🔒 **Req Player Level:** `Level {d['min_level']}+`"
@@ -3477,24 +3727,129 @@ async def slash_mines(interaction: discord.Interaction, bet: int = 100, bombs: i
 @bot.event
 async def on_command_error(ctx, error):
     """Global error handler so the bot never crashes and gives friendly messages."""
-    if isinstance(error, commands.CommandOnCooldown):
-        return # Handled in command error handler
-    elif isinstance(error, commands.BadArgument):
-        await ctx.send("❌ Galat input! Kripya command arguments check karein (e.g., valid number ya user mention).")
-    elif isinstance(error, commands.MissingRequiredArgument):
-        await ctx.send(f"❌ Missing argument: `{error.param.name}`! Sahi syntax dekhne ke liye `owo help` check karein.")
-    elif isinstance(error, commands.CommandNotFound):
-        pass # Ignore unknown commands
-    else:
-        print(f"Ignored error in command {ctx.command}: {error}")
+    err = getattr(error, "original", error)
+    try:
+        if isinstance(error, commands.CommandOnCooldown):
+            return  # Handled in command error handler
+        elif isinstance(error, commands.BadArgument):
+            await ctx.send("❌ Galat input! Kripya command arguments check karein (e.g., valid number ya user mention).")
+        elif isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send(f"❌ Missing argument: `{error.param.name}`! Sahi syntax dekhne ke liye `owo help` check karein.")
+        elif isinstance(error, commands.CommandNotFound):
+            pass  # Ignore unknown commands
+        elif isinstance(err, discord.Forbidden):
+            print(f"Missing permissions in command {ctx.command}: {err}")
+        elif isinstance(err, discord.HTTPException) and err.status == 429:
+            print(f"Rate limited during command {ctx.command}: {err}")
+        else:
+            print(f"Error in command {ctx.command}: {err}")
+    except discord.HTTPException:
+        pass
+
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    """Global slash command error handler."""
+    err = getattr(error, "original", error)
+    print(f"Slash command error ({getattr(interaction.command, 'name', 'unknown')}): {err}")
+    try:
+        msg = "⚠️ Kuch error aaya! Thodi der baad dobara try karein."
+        if interaction.response.is_done():
+            await interaction.followup.send(msg, ephemeral=True)
+        else:
+            await interaction.response.send_message(msg, ephemeral=True)
+    except Exception:
+        pass
+
+def _run_bot_resilient(token):
+    """Run Discord bot with exponential backoff on 429 rate limits and transient errors.
+
+    Render restarts the ENTIRE process on crash, so we must:
+    1. Keep the health-check HTTP server alive (already on a daemon thread).
+    2. Sleep INSIDE this process before retrying so Render doesn't re-spawn us.
+    3. Re-create the event loop after bot.run() closes it.
+    """
+    backoff = 60
+    max_backoff = 600  # up to 10 minutes to let Discord cool down
+
+    # On Render, add an initial delay to avoid instant 429 on rapid restarts
+    if os.environ.get("RENDER"):
+        startup_delay = random.randint(10, 30)
+        print(f"[Render] Detected Render environment. Waiting {startup_delay}s before first login attempt...")
+        time.sleep(startup_delay)
+
+    attempt = 0
+    while True:
+        attempt += 1
+        print(f"[Bot] Login attempt #{attempt}...")
+        try:
+            bot.run(token, log_handler=None)
+            # If bot.run returns normally (clean shutdown), exit the loop
+            break
+        except discord.LoginFailure:
+            print("ERROR: Invalid DISCORD_TOKEN! Please update your token and restart.")
+            # Keep process alive so Render doesn't restart in a tight loop
+            print("Sleeping forever to prevent restart loop. Fix your token and redeploy.")
+            while True:
+                time.sleep(3600)
+        except discord.HTTPException as e:
+            retry_after = None
+            if getattr(e, "response", None) is not None:
+                raw_ra = e.response.headers.get("Retry-After")
+                if raw_ra:
+                    try:
+                        retry_after = float(raw_ra)
+                    except ValueError:
+                        retry_after = None
+            # Use the larger of our backoff or Discord's Retry-After header
+            wait_s = max(backoff, int(retry_after or 0)) + random.randint(5, 30)
+            wait_s = min(wait_s, max_backoff + 30)
+            print(f"[Discord HTTP {e.status}] Rate limited / API blocked. Waiting {wait_s}s before retry...")
+            print(f"  Error details: {e}")
+            backoff = min(backoff * 2, max_backoff)
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            wait_s = min(backoff, 180) + random.randint(3, 15)
+            print(f"[Connection Error] {type(e).__name__}: {e}. Retrying in {wait_s}s...")
+            backoff = min(backoff * 2, max_backoff)
+
+        # --- Prepare for retry ---
+        # Sleep first (health server keeps Render happy on its daemon thread)
+        print(f"[Bot] Sleeping... health server still responding on PORT.")
+        time.sleep(wait_s)
+
+        # Clear internal caches and re-create a fresh event loop
+        try:
+            bot.clear()
+        except Exception:
+            pass
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        except Exception:
+            pass
+
+        # Reset backoff after successful long sleep (rate limit should have expired)
+        if wait_s >= 120:
+            backoff = max(60, backoff // 2)
 
 # Run Bot
 if __name__ == "__main__":
     if not TOKEN or TOKEN == "YOUR_DISCORD_BOT_TOKEN_HERE":
         print("ERROR: Kripya .env file me apna DISCORD_TOKEN daalein!")
+        # Keep alive so Render doesn't restart
+        if os.environ.get("RENDER"):
+            print("Sleeping to prevent restart loop...")
+            while True:
+                time.sleep(3600)
     else:
         init_db()
         try:
-            bot.run(TOKEN)
+            _run_bot_resilient(TOKEN)
+        except KeyboardInterrupt:
+            print("Shutting down OwO Bot...")
         finally:
-            flush_cloud_backup()
+            try:
+                flush_cloud_backup()
+            except Exception:
+                pass
